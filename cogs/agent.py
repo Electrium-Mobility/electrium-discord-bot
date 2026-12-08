@@ -131,7 +131,10 @@ class Agent(commands.Cog):
         await interaction.response.defer(thinking=True)
         reply = await self.run(started, interaction.user.id, question)
         await interaction.followup.send(
-            reply, view=build_feedback_view(started), allowed_mentions=discord.AllowedMentions.none()
+            reply,
+            view=build_feedback_view(started),
+            allowed_mentions=discord.AllowedMentions.none(),
+            suppress_embeds=True,  # no link preview cards; the links stay clickable
         )
 
     @commands.Cog.listener()
@@ -147,7 +150,10 @@ class Agent(commands.Cog):
         async with message.channel.typing():
             reply = await self.run(started, message.author.id, question)
         await message.channel.send(
-            reply, view=build_feedback_view(started), allowed_mentions=discord.AllowedMentions.none()
+            reply,
+            view=build_feedback_view(started),
+            allowed_mentions=discord.AllowedMentions.none(),
+            suppress_embeds=True,
         )
 
     @app_commands.command(name="agent-stats", description="Usage numbers for the onboarding assistant.")

@@ -72,6 +72,7 @@ def test_answer_has_feedback_buttons_and_pings_nobody(cog, tmp_db):
     _, text, kw = events[1]
     assert DOC in text
     assert kw["allowed_mentions"].everyone is False
+    assert kw["suppress_embeds"] is True
     assert [c.custom_id for c in kw["view"].children] == ["agentfb:1:up", "agentfb:1:down"]
     row = tmp_db.get_agent_query(1)
     assert row["outcome"] == "answered" and row["has_link"] == 1 and row["tools_used"] == "search_docs"
