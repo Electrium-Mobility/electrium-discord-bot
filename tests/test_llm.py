@@ -36,3 +36,28 @@ def test_http_error_does_not_leak_the_key():
     with pytest.raises(LLMError) as e:
         asyncio.run(main())
     assert "sk-very-secret" not in str(e.value)
+
+
+def test_empty_tools_are_not_sent():
+    async def chat(_):
+        return web.json_response({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    async def main():
+        async with fake_server({"/chat/completions": chat}) as srv:
+            await ChatClient(srv.url, "k", "m").complete([{"role": "user", "content": "q"}], [])
+            return srv.requests
+
+    assert "tools" not in asyncio.run(main())[0][2]
+
+
+def test_tool_choice_none_is_sent_with_tools():
+    async def chat(_):
+        return web.json_response({"choices": [{"message": {"role": "assistant", "content": "ok"}}]})
+
+    async def main():
+        async with fake_server({"/chat/completions": chat}) as srv:
+            await ChatClient(srv.url, "k", "m").complete([], [{"type": "function"}], tool_choice="none")
+            return srv.requests
+
+    body = asyncio.run(main())[0][2]
+    assert body["tool_choice"] == "none" and body["tools"] == [{"type": "function"}]

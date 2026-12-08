@@ -3,7 +3,7 @@ import json
 
 from aiohttp import web
 
-from agent.core import FALLBACK_ANSWER, SYSTEM_PROMPT, Tool, build_doc_tools, run_agent, scrub_links
+from agent.core import FALLBACK_ANSWER, FINAL_ROUND_NOTE, SYSTEM_PROMPT, Tool, build_doc_tools, run_agent, scrub_links
 from agent.llm import LLMError
 from agent.outline import OutlineClient
 from tests.conftest import fake_server
@@ -18,7 +18,7 @@ class ScriptedLLM:
         self.replies = list(replies)
         self.calls = []
 
-    async def complete(self, messages, tools):
+    async def complete(self, messages, tools, tool_choice=None):
         self.calls.append([dict(m) for m in messages])
         reply = self.replies.pop(0) if self.replies else self.replies_default()
         if isinstance(reply, Exception):
@@ -76,16 +76,44 @@ def test_runs_tool_and_feeds_result_back():
     assert json.loads(tool_msg["content"])["untrusted_tool_data"]["results"][0]["url"] == DOC_URL
 
 
+class RecordingLLM(ScriptedLLM):
+    """Also records the tool_choice of each call."""
+
+    def __init__(self, replies):
+        super().__init__(replies)
+        self.offered = []
+
+    async def complete(self, messages, tools, tool_choice=None):
+        self.offered.append(tool_choice)
+        return await super().complete(messages, tools, tool_choice)
+
+
 def test_stops_after_five_rounds():
     tools, seen = fake_search_tool([])
-    llm = ScriptedLLM([tool_call("search_docs", {"query": f"q{i}"}) for i in range(10)])
+    llm = RecordingLLM([tool_call("search_docs", {"query": f"q{i}"}) for i in range(10)])
     result = asyncio.run(run_agent(llm, tools, "loop forever"))
 
     assert result.rounds == 5
     assert len(llm.calls) == 5
-    assert len(seen) == 5
+    assert len(seen) == 4  # tools are off on the 5th round, so nothing runs
+    assert llm.offered == [None, None, None, None, "none"]
     assert result.outcome == "max_rounds"
     assert result.answer == FALLBACK_ANSWER
+
+
+def test_last_round_forces_an_answer():
+    """A model that keeps searching is made to answer on the last round."""
+    tools, seen = fake_search_tool(SAFETY_RESULT)
+    llm = RecordingLLM(
+        [tool_call("search_docs", {"query": f"q{i}"}) for i in range(4)]
+        + [final(f"Start with the safety training: {DOC_URL}")]
+    )
+    result = asyncio.run(run_agent(llm, tools, "What should I start with?"))
+
+    assert result.outcome == "answered"
+    assert result.links == {DOC_URL}
+    assert llm.offered == [None, None, None, None, "none"]
+    assert llm.calls[4][-1] == {"role": "system", "content": FINAL_ROUND_NOTE}
 
 
 def test_no_results_means_no_answer_and_no_link():
@@ -136,8 +164,9 @@ def test_unknown_tool_and_bad_arguments_are_reported_not_crashed():
 
 def test_timeout_and_llm_error_give_fallback():
     class SlowLLM:
-        async def complete(self, messages, tools):
+        async def complete(self, messages, tools, tool_choice=None) -> dict:
             await asyncio.sleep(5)
+            return {}
 
     slow = asyncio.run(run_agent(SlowLLM(), {}, "?", timeout=0.05))
     assert slow.outcome == "timeout" and slow.answer == FALLBACK_ANSWER

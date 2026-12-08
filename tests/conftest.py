@@ -46,9 +46,10 @@ async def fake_server(routes: dict):
     port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
 
     class Server:
-        url = f"http://127.0.0.1:{port}"
+        requests: list[tuple[str, dict, dict]]
+        url: str = f"http://127.0.0.1:{port}"
 
-    Server.requests = requests  # type: ignore[attr-defined]
+    Server.requests = requests
     try:
         yield Server
     finally:

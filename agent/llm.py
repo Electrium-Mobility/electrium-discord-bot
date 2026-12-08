@@ -18,9 +18,21 @@ class ChatClient:
         self._api_key = api_key
         self._timeout = aiohttp.ClientTimeout(total=timeout)
 
-    async def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
-        """Send the conversation + tool definitions, return the assistant message dict."""
-        payload = {"model": self.model, "messages": messages, "tools": tools, "temperature": 0.2}
+    async def complete(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        tool_choice: str | None = None,
+    ) -> dict[str, Any]:
+        """Send the conversation + tool definitions, return the assistant message dict.
+
+        tool_choice="none" keeps the tools visible but forbids calling them.
+        """
+        payload: dict[str, Any] = {"model": self.model, "messages": messages, "temperature": 0.2}
+        if tools:  # some APIs reject an empty tools list
+            payload["tools"] = tools
+            if tool_choice:
+                payload["tool_choice"] = tool_choice
         data = await self._post(payload)
         try:
             return data["choices"][0]["message"]

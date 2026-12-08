@@ -12,7 +12,7 @@ DOC = "https://docs.example.com/doc/safety-AbC"
 
 
 class FakeLLM:
-    async def complete(self, messages, tools):
+    async def complete(self, messages, tools, tool_choice=None):
         if not any(m["role"] == "tool" for m in messages):
             return {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "c1", "type": "function", "function": {"name": "search_docs", "arguments": '{"query": "x"}'}}]}
@@ -45,7 +45,7 @@ def cog(tmp_db, monkeypatch):
     monkeypatch.setattr(config, "AGENT_CHANNEL_IDS", {111})
     monkeypatch.setattr(config, "AGENT_USER_PER_MINUTE", 1)
     agent = Agent(bot=None)  # type: ignore[arg-type]
-    agent.llm = FakeLLM()
+    agent.llm = FakeLLM()  # type: ignore[assignment]
     agent.tools = {"search_docs": Tool("search_docs", "", {"type": "object"}, fake_search)}
     return agent
 
