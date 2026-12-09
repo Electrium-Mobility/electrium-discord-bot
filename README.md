@@ -69,6 +69,16 @@ It is off by default. To turn it on, set these in `.env` (or Railway → Variabl
 Optional: `LLM_BASE_URL`, `LLM_MODEL` (any OpenAI-compatible API), `AGENT_USER_PER_MINUTE` (5),
 `AGENT_USER_PER_DAY` (50), `AGENT_GLOBAL_PER_DAY` (300), `AGENT_TIMEOUT_SECONDS` (45).
 
+Phase 2 adds actions for new members (all optional):
+
+| Variable | Notes |
+|---|---|
+| `AGENT_ASSIGNABLE_ROLES` | roles the agent may offer, comma-separated |
+| `AGENT_ESCALATION_CHANNEL_ID` | where hand-offs to a lead are posted |
+| `AGENT_ESCALATION_ROLES` | role to ping per team, e.g. `default=123,electrical=456` |
+| `AGENT_ESCALATIONS_PER_DAY` | per member, default 2 |
+| `AGENT_WELCOME_DM` | DM new members an intro, default `true` |
+
 How it behaves:
 - The model can call `search_docs` and `read_doc`, up to 5 rounds per question.
 - Links in an answer must come from tool results; any other link is removed.
@@ -76,6 +86,17 @@ How it behaves:
   (cited a doc), `no_answer`, `max_rounds`, `timeout` or `error`. Rate-limited
   requests are rejected before logging.
 - Only the person who asked can rate an answer.
+- Member tools (`get_member_profile`, `get_checklist`, `update_checklist`, `propose_role`,
+  `escalate_to_lead`) only ever act on the person asking. The LLM can't pick a user.
+- `propose_role` only creates an offer. The role is added when that member clicks
+  **Add role**; the checks run again on the click, and offers expire after 24 h.
+- Roles named like lead / management / co-op / admin, roles with moderator
+  permissions, and roles above the bot are always refused, whatever the config says.
+- New members get an intro DM a few seconds after the onboarding welcome. The
+  checklist lives in `agent/members.py` (`CHECKLIST`); "joined a sub-team" is ticked
+  from real roles, not from what the member says.
+- `outcome = handled` means a member tool did something useful and no doc link was
+  needed (e.g. showing the checklist). `/agent-stats` shows answered, handled and both.
 
 ### Tests
 
