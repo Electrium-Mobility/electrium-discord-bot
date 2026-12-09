@@ -6,6 +6,8 @@ The three MVP features share this small database:
   * events  — scheduled meetings/events
   * rsvps   — one row per (event, user) response
   * agent_queries — one row per question asked to the onboarding agent
+  * agent_newcomers, onboarding_checklist, role_proposals, agent_escalations
+    — onboarding agent phase 2 (welcomes, checklist, role offers, hand-offs)
 
 Synchronous sqlite3 is intentional. The queries here are tiny and hit a local
 file, so they complete in well under a millisecond and don't meaningfully block
@@ -80,7 +82,7 @@ def init_db() -> None:
                 channel_id  INTEGER,                     -- NULL for DMs
                 question    TEXT    NOT NULL,
                 outcome     TEXT    NOT NULL DEFAULT 'pending',
-                                -- answered | no_answer | max_rounds | timeout | error | pending
+                                -- answered | handled | no_answer | max_rounds | timeout | error | pending
                 has_link    INTEGER NOT NULL DEFAULT 0,  -- 0/1: cited a verified doc link
                 tools_used  TEXT    NOT NULL DEFAULT '', -- comma-separated, in call order
                 rounds      INTEGER NOT NULL DEFAULT 0,  -- LLM calls made
@@ -90,6 +92,43 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_agent_queries_user_time
                 ON agent_queries (user_id, created_at);
+
+            -- Members who joined while the agent was on (for "did newcomers use it").
+            CREATE TABLE IF NOT EXISTS agent_newcomers (
+                user_id    INTEGER PRIMARY KEY,
+                joined_at  TEXT    NOT NULL,
+                welcomed   INTEGER NOT NULL DEFAULT 0   -- 0/1: intro DM was delivered
+            );
+
+            -- Onboarding checklist: one row per finished item.
+            CREATE TABLE IF NOT EXISTS onboarding_checklist (
+                user_id  INTEGER NOT NULL,
+                item     TEXT    NOT NULL,
+                done_at  TEXT    NOT NULL,
+                PRIMARY KEY (user_id, item)
+            );
+
+            -- Roles the agent offered. Only the member's own click can accept one.
+            CREATE TABLE IF NOT EXISTS role_proposals (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id     INTEGER NOT NULL,
+                guild_id    INTEGER NOT NULL,
+                role_id     INTEGER NOT NULL,
+                role_name   TEXT    NOT NULL,
+                created_at  TEXT    NOT NULL,
+                status      TEXT    NOT NULL DEFAULT 'pending',
+                                -- pending | accepted | declined | expired | failed
+                decided_at  TEXT
+            );
+
+            -- Questions handed to a human lead.
+            CREATE TABLE IF NOT EXISTS agent_escalations (
+                id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id     INTEGER NOT NULL,
+                team        TEXT    NOT NULL,
+                reason      TEXT    NOT NULL,
+                created_at  TEXT    NOT NULL
+            );
             """
         )
 
@@ -290,6 +329,7 @@ def get_agent_stats() -> dict[str, float | int | str | None]:
             SELECT
                 COUNT(*)                                        AS total,
                 COALESCE(SUM(outcome = 'answered'), 0)          AS answered,
+                COALESCE(SUM(outcome = 'handled'), 0)           AS handled,
                 COALESCE(SUM(has_link), 0)                      AS with_link,
                 COALESCE(SUM(feedback = 1), 0)                  AS thumbs_up,
                 COALESCE(SUM(feedback = -1), 0)                 AS thumbs_down,
@@ -301,3 +341,123 @@ def get_agent_stats() -> dict[str, float | int | str | None]:
             """
         ).fetchone()
     return dict(row)
+
+
+# --- onboarding agent: phase 2 ----------------------------------------------
+
+def record_newcomer(user_id: int, joined_at: str) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_newcomers (user_id, joined_at) VALUES (?, ?) "
+            "ON CONFLICT(user_id) DO NOTHING",
+            (user_id, joined_at),
+        )
+
+
+def mark_newcomer_welcomed(user_id: int) -> None:
+    with _connect() as conn:
+        conn.execute("UPDATE agent_newcomers SET welcomed = 1 WHERE user_id = ?", (user_id,))
+
+
+def get_checklist_done(user_id: int) -> set[str]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT item FROM onboarding_checklist WHERE user_id = ?", (user_id,)
+        ).fetchall()
+    return {r["item"] for r in rows}
+
+
+def mark_checklist_item(user_id: int, item: str, at: str) -> None:
+    """Mark an item done. Marking it again keeps the first time."""
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO onboarding_checklist (user_id, item, done_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(user_id, item) DO NOTHING",
+            (user_id, item, at),
+        )
+
+
+def create_role_proposal(user_id: int, guild_id: int, role_id: int, role_name: str, at: str) -> int:
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO role_proposals (user_id, guild_id, role_id, role_name, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (user_id, guild_id, role_id, role_name, at),
+        )
+        row_id = cur.lastrowid
+        if row_id is None:
+            raise RuntimeError("INSERT did not return a row id for the role proposal")
+        return row_id
+
+
+def count_pending_proposals(user_id: int) -> int:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM role_proposals WHERE user_id = ? AND status = 'pending'",
+            (user_id,),
+        ).fetchone()[0]
+
+
+def get_role_proposal(proposal_id: int) -> Optional[sqlite3.Row]:
+    with _connect() as conn:
+        return conn.execute("SELECT * FROM role_proposals WHERE id = ?", (proposal_id,)).fetchone()
+
+
+def decide_role_proposal(proposal_id: int, status: str, at: str) -> bool:
+    """Move a pending proposal to its final status. False if it was already decided.
+
+    The WHERE status = 'pending' makes this a one-shot switch, so a double click
+    can't apply the same proposal twice.
+    """
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE role_proposals SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'",
+            (status, at, proposal_id),
+        )
+        return cur.rowcount == 1
+
+
+def count_escalations_since(user_id: int, since: str) -> int:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM agent_escalations WHERE user_id = ? AND created_at >= ?",
+            (user_id, since),
+        ).fetchone()[0]
+
+
+def add_escalation(user_id: int, team: str, reason: str, at: str) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO agent_escalations (user_id, team, reason, created_at) VALUES (?, ?, ?, ?)",
+            (user_id, team, reason, at),
+        )
+
+
+def get_onboarding_stats(checklist_items: list[str]) -> dict[str, float | int | None]:
+    """Phase 2 numbers for /agent-stats. checklist_items: the item keys that count."""
+    placeholders = ",".join("?" for _ in checklist_items) or "''"
+    with _connect() as conn:
+        newcomers = conn.execute("SELECT COUNT(*) FROM agent_newcomers").fetchone()[0]
+        newcomers_who_asked = conn.execute(
+            "SELECT COUNT(*) FROM agent_newcomers n WHERE EXISTS ("
+            "  SELECT 1 FROM agent_queries q WHERE q.user_id = n.user_id AND q.outcome != 'pending')"
+        ).fetchone()[0]
+        items_done = conn.execute(
+            f"SELECT COUNT(*) FROM onboarding_checklist c JOIN agent_newcomers n "
+            f"ON n.user_id = c.user_id WHERE c.item IN ({placeholders})",
+            tuple(checklist_items),
+        ).fetchone()[0]
+        proposals = conn.execute(
+            "SELECT COUNT(*) AS total, COALESCE(SUM(status = 'accepted'), 0) AS accepted "
+            "FROM role_proposals"
+        ).fetchone()
+        escalations = conn.execute("SELECT COUNT(*) FROM agent_escalations").fetchone()[0]
+    return {
+        "newcomers": newcomers,
+        "newcomers_who_asked": newcomers_who_asked,
+        "avg_checklist_done": (items_done / newcomers) if newcomers else None,
+        "checklist_size": len(checklist_items),
+        "roles_proposed": proposals["total"],
+        "roles_accepted": proposals["accepted"],
+        "escalations": escalations,
+    }

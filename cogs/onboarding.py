@@ -53,9 +53,18 @@ SUBTEAM_RESOURCES: dict[str, list[tuple[str, str]]] = {
 }
 
 
-def _find_role(guild: discord.Guild, label: str) -> discord.Role | None:
+def find_role(guild: discord.Guild, label: str) -> discord.Role | None:
     """Find a role by name, case-insensitively (forgiving of capitalization)."""
     return discord.utils.find(lambda r: r.name.lower() == label.lower(), guild.roles)
+
+
+def bot_can_assign(guild: discord.Guild, role: discord.Role) -> bool:
+    """The bot can only manage roles below its own highest role."""
+    return role < guild.me.top_role
+
+
+# Shared with the onboarding agent (cogs/agent.py), which assigns roles the same way.
+SUBTEAM_ROLE_NAMES = [s["label"] for s in SUBTEAMS]
 
 
 async def _send_resources_dm(member: discord.Member, subteam: dict) -> None:
@@ -79,7 +88,7 @@ async def _handle_click(interaction: discord.Interaction, subteam: dict) -> None
         await interaction.response.send_message("This only works inside the server.", ephemeral=True)
         return
 
-    role = _find_role(guild, subteam["label"])
+    role = find_role(guild, subteam["label"])
     if role is None:
         await interaction.response.send_message(
             f"⚠️ The **{subteam['label']}** role doesn't exist yet. "
@@ -88,8 +97,7 @@ async def _handle_click(interaction: discord.Interaction, subteam: dict) -> None
         )
         return
 
-    # The bot can only manage roles below its own highest role.
-    if role >= guild.me.top_role:
+    if not bot_can_assign(guild, role):
         await interaction.response.send_message(
             f"⚠️ I can't assign **{subteam['label']}** — my role sits below it. "
             "An admin needs to drag my role above the sub-team roles.",
@@ -105,7 +113,9 @@ async def _handle_click(interaction: discord.Interaction, subteam: dict) -> None
             )
         else:
             await member.add_roles(role, reason="Onboarding: joined sub-team")
-            db.set_sub_team(member.id, subteam["key"], datetime.now(timezone.utc).isoformat())
+            now = datetime.now(timezone.utc).isoformat()
+            db.set_sub_team(member.id, subteam["key"], now)
+            db.mark_checklist_item(member.id, "picked_team", now)
             await interaction.response.send_message(
                 f"✅ You're now in **{subteam['label']}**! Your new channels just unlocked.",
                 ephemeral=True,

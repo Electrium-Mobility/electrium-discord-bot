@@ -60,3 +60,33 @@ AGENT_USER_PER_MINUTE: int = _int_env("AGENT_USER_PER_MINUTE", 5)
 AGENT_USER_PER_DAY: int = _int_env("AGENT_USER_PER_DAY", 50)
 AGENT_GLOBAL_PER_DAY: int = _int_env("AGENT_GLOBAL_PER_DAY", 300)
 AGENT_TIMEOUT_SECONDS: int = _int_env("AGENT_TIMEOUT_SECONDS", 45)
+
+# --- Onboarding agent, phase 2: actions for new members --------------------
+
+def _list_env(name: str, default: str) -> list[str]:
+    return [p.strip() for p in os.getenv(name, default).split(",") if p.strip()]
+
+
+def _team_role_map_env(name: str) -> dict[str, int]:
+    """"default=123,electrical=456" -> {"default": 123, "electrical": 456}."""
+    result: dict[str, int] = {}
+    for part in os.getenv(name, "").split(","):
+        key, _, value = part.partition("=")
+        if key.strip() and value.strip().isdigit():
+            result[key.strip().lower()] = int(value.strip())
+    return result
+
+
+# Roles the agent may PROPOSE. The member still has to click confirm. Leadership
+# roles are refused in code even if someone adds them here (see agent/members.py).
+AGENT_ASSIGNABLE_ROLES: list[str] = _list_env(
+    "AGENT_ASSIGNABLE_ROLES", "Bike-F25,Skateboard-F25,MidBike-F25,F25-FW-ELEC-Project,Marketing"
+)
+
+# Where escalate_to_lead posts, and which role to ping per team ("default" = fallback).
+AGENT_ESCALATION_CHANNEL_ID: int | None = _int_env("AGENT_ESCALATION_CHANNEL_ID", 0) or None
+AGENT_ESCALATION_ROLES: dict[str, int] = _team_role_map_env("AGENT_ESCALATION_ROLES")
+AGENT_ESCALATIONS_PER_DAY: int = _int_env("AGENT_ESCALATIONS_PER_DAY", 2)
+
+# DM new members an intro when they join the server.
+AGENT_WELCOME_DM: bool = _bool_env("AGENT_WELCOME_DM", True)
