@@ -27,7 +27,9 @@ Answering from the docs:
 documents you found with the tools in this conversation. Use search_docs first; use \
 read_doc when a snippet is not enough. Be quick: one or two searches and at most two \
 read_doc calls are usually enough. Answer as soon as you have a relevant document; \
-don't keep searching for a perfect one.
+don't keep searching for a perfect one. The docs are in English: search with English \
+keywords even if the question is in another language, and if a search finds nothing \
+useful, try once more with different words.
 2. Every answer from the docs must include the link(s) of the document(s) you used, \
 copied exactly from the tool results. Never write a link you did not get from a tool.
 3. If the docs don't answer the question, say you don't know. Suggest asking in the \
@@ -96,7 +98,7 @@ def build_doc_tools(outline: OutlineClient) -> dict[str, Tool]:
         doc_id = str(args.get("doc_id", "")).strip()
         if not doc_id:
             return {"error": "doc_id is required"}
-        return await outline.read(doc_id)
+        return await outline.read(doc_id, start=int(args.get("start", 0) or 0))
 
     tools = [
         Tool(
@@ -114,10 +116,14 @@ def build_doc_tools(outline: OutlineClient) -> dict[str, Tool]:
         ),
         Tool(
             name="read_doc",
-            description="Read the full text of one document by its id (from search_docs).",
+            description="Read one document by its id (from search_docs). Long documents come in "
+                        "pages: if next_start is set, call again with start=next_start for more.",
             parameters={
                 "type": "object",
-                "properties": {"doc_id": {"type": "string", "description": "Document id"}},
+                "properties": {
+                    "doc_id": {"type": "string", "description": "Document id"},
+                    "start": {"type": "integer", "description": "Character offset", "default": 0},
+                },
                 "required": ["doc_id"],
             },
             handler=read_doc,

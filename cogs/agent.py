@@ -185,7 +185,10 @@ class Agent(commands.Cog):
         self.bot = bot
         assert config.LLM_API_KEY and config.OUTLINE_API_URL and config.OUTLINE_API_TOKEN
         self.llm = ChatClient(config.LLM_BASE_URL, config.LLM_API_KEY, config.LLM_MODEL)
-        self.tools = build_doc_tools(OutlineClient(config.OUTLINE_API_URL, config.OUTLINE_API_TOKEN))
+        self.tools = build_doc_tools(OutlineClient(
+            config.OUTLINE_API_URL, config.OUTLINE_API_TOKEN,
+            allowed_collections=config.OUTLINE_COLLECTION_IDS,
+        ))
         self.memory = ConversationMemory()
 
     def start(self, user_id: int, channel_id: int | None, question: str) -> int | str:
@@ -407,5 +410,10 @@ async def setup(bot: commands.Bot) -> None:
     if missing:
         logger.error("Agent not loaded: missing %s", ", ".join(missing))
         return
+    if not config.OUTLINE_COLLECTION_IDS:
+        logger.warning(
+            "OUTLINE_COLLECTION_IDS is not set: the agent can read every doc its token can see, "
+            "and will repeat them to anyone who asks."
+        )
     await bot.add_cog(Agent(bot))
     bot.add_dynamic_items(FeedbackButton, RoleConfirmButton)

@@ -52,6 +52,13 @@ LLM_MODEL: str = os.getenv("LLM_MODEL", "deepseek-flash")
 OUTLINE_API_URL: str | None = os.getenv("OUTLINE_API_URL")
 OUTLINE_API_TOKEN: str | None = os.getenv("OUTLINE_API_TOKEN")
 
+# Outline collections the agent may read, comma-separated collection ids. Strongly
+# recommended: anything the token can see would otherwise be readable by anyone
+# who asks. List the ids with: python scripts/list_outline_collections.py
+OUTLINE_COLLECTION_IDS: set[str] = {
+    p.strip() for p in os.getenv("OUTLINE_COLLECTION_IDS", "").split(",") if p.strip()
+}
+
 # Channels where /ask works. DMs always work. Empty = /ask only in DMs.
 AGENT_CHANNEL_IDS: set[int] = _id_list_env("AGENT_CHANNEL_IDS")
 
