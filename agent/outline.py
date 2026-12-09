@@ -8,6 +8,8 @@ from typing import Any
 
 import aiohttp
 
+from agent.http import post_json
+
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -98,11 +100,14 @@ class OutlineClient:
 
     async def _post(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._token}"}
-        url = f"{self.base_url}/api/{method}"
-        async with aiohttp.ClientSession(timeout=self._timeout) as session:
-            async with session.post(url, json=payload, headers=headers) as resp:
-                if resp.status == 404:
-                    return {"data": None}
-                if resp.status != 200:
-                    raise OutlineError(f"Outline API {method} returned HTTP {resp.status}")
-                return await resp.json()
+        try:
+            status, body = await post_json(
+                f"{self.base_url}/api/{method}", payload, headers, self._timeout, retries=1
+            )
+        except aiohttp.ClientError as e:
+            raise OutlineError(f"Could not reach Outline ({type(e).__name__})") from None
+        if status == 404:
+            return {"data": None}
+        if status != 200 or body is None:
+            raise OutlineError(f"Outline API {method} returned HTTP {status}")
+        return body
