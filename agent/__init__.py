@@ -1,5 +1,6 @@
 """Onboarding agent: an LLM that answers new members' questions from the Outline docs.
 
-This package has no Discord code, so it can be unit-tested on its own.
-cogs/agent.py connects it to Discord.
+core, llm, outline and limits have no Discord code, so they can be unit-tested on
+their own. members.py holds the tools that look at or act on a Discord member.
+cogs/agent.py connects everything to Discord.
 """
