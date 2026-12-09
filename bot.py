@@ -28,7 +28,8 @@ logger = logging.getLogger("electrium-bot")
 # Intents declare what the bot is allowed to receive.
 # - members: required to react to joins and manage roles (onboarding).
 # - message_content is deliberately NOT enabled — we use slash commands, so we
-#   don't need to read message text.
+#   don't need to read message text. (DMs to the bot include text without it,
+#   which is how the onboarding agent reads DM questions.)
 intents = discord.Intents.default()
 intents.members = True
 
@@ -44,7 +45,10 @@ class ElectriumBot(commands.Bot):
         logger.info("Database ready at %s", config.DB_PATH)
 
         # Feature modules. Add new cogs here as tracks land.
-        for ext in ("cogs.onboarding", "cogs.events"):
+        extensions = ["cogs.onboarding", "cogs.events"]
+        if config.AGENT_ENABLED:
+            extensions.append("cogs.agent")
+        for ext in extensions:
             await self.load_extension(ext)
             logger.info("Loaded extension %s", ext)
 

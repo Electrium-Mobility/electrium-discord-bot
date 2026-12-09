@@ -50,3 +50,38 @@ Type `/ping` in your test server — the bot replies **Pong**.
 
 Opening the folder in **VS Code**? On Windows it's preconfigured to use `.venv` (via `.vscode/settings.json`). 
 On **macOS/Linux** that setting points to the Windows path, so imports will show as unresolved: run **Cmd+Shift+P → Python: Select Interpreter → Enter interpreter path...** and enter `.venv/bin/python`.
+## Onboarding agent (optional)
+
+An LLM assistant that answers new members' questions from the team's Outline docs.
+Ask with `/ask` in an allowed channel, or DM the bot. Each answer links the docs it
+used and has 👍/👎 buttons. Admins can run `/agent-stats`.
+
+It is off by default. To turn it on, set these in `.env` (or Railway → Variables):
+
+| Variable | Notes |
+|---|---|
+| `AGENT_ENABLED` | `true` to load the feature |
+| `DEEPSEEK_API_KEY` | LLM API key |
+| `OUTLINE_API_URL` | e.g. `https://docs.electriummobility.com` |
+| `OUTLINE_API_TOKEN` | Outline → Settings → API, read access is enough |
+| `AGENT_CHANNEL_IDS` | channel ids where `/ask` works, comma-separated |
+
+Optional: `LLM_BASE_URL`, `LLM_MODEL` (any OpenAI-compatible API), `AGENT_USER_PER_MINUTE` (5),
+`AGENT_USER_PER_DAY` (50), `AGENT_GLOBAL_PER_DAY` (300), `AGENT_TIMEOUT_SECONDS` (45).
+
+How it behaves:
+- The model can call `search_docs` and `read_doc`, up to 5 rounds per question.
+- Links in an answer must come from tool results; any other link is removed.
+- Every question is logged in the `agent_queries` table. `outcome` is `answered`
+  (cited a doc), `no_answer`, `max_rounds`, `timeout` or `error`. Rate-limited
+  requests are rejected before logging.
+- Only the person who asked can rate an answer.
+
+### Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests never call a real API: Outline and the LLM are replaced by a local fake server.
