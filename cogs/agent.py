@@ -252,6 +252,8 @@ class Agent(commands.Cog):
         db.finish_agent_query(
             query_id, result.outcome, bool(result.links), result.tools_used,
             result.rounds, result.latency_ms,
+            prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
+            answer=result.answer,
         )
         logger.info(
             "Agent query %s: %s, tools=%s, %d ms", query_id, result.outcome,
@@ -366,6 +368,19 @@ def _offer_text(proposal_id: int) -> str:
     return f"Add the **{name}** role to your account? Only you can confirm. (Expires in 24 h.)"
 
 
+def _cost(prompt_tokens: float, completion_tokens: float) -> float:
+    return (prompt_tokens * config.LLM_PRICE_INPUT_PER_M
+            + completion_tokens * config.LLM_PRICE_OUTPUT_PER_M) / 1_000_000
+
+
+def _cost_text(s: dict, total: int) -> str:
+    if not (config.LLM_PRICE_INPUT_PER_M or config.LLM_PRICE_OUTPUT_PER_M):
+        return "set LLM_PRICE_* to show"
+    spent = _cost(s.get("total_prompt_tokens") or 0, s.get("total_completion_tokens") or 0)
+    per_q = spent / total if total else 0
+    return f"${spent:.2f} total, ${per_q:.4f} / question"
+
+
 def _pct(part: int, whole: int) -> str:
     return f"{part / whole:.0%} ({part}/{whole})" if whole else "—"
 
@@ -384,6 +399,12 @@ def build_stats_embed(s: dict, o: dict | None = None) -> discord.Embed:
     embed.add_field(name="Cited a doc link", value=_pct(int(s["with_link"] or 0), total))
     embed.add_field(name="👍 rate", value=_pct(int(s["thumbs_up"] or 0), rated))
     embed.add_field(name="Avg response time", value=f"{avg / 1000:.1f} s" if avg is not None else "—")
+    avg_in, avg_out = s.get("avg_prompt_tokens"), s.get("avg_completion_tokens")
+    embed.add_field(
+        name="Avg tokens / question",
+        value=f"{avg_in:,.0f} in + {avg_out:,.0f} out" if avg_in is not None and avg_out is not None else "—",
+    )
+    embed.add_field(name="Est. LLM cost", value=_cost_text(s, total))
     if o is not None:
         newcomers = int(o["newcomers"] or 0)
         avg_done = o["avg_checklist_done"]

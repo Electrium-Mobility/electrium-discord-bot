@@ -88,7 +88,10 @@ def init_db() -> None:
                 rounds      INTEGER NOT NULL DEFAULT 0,  -- LLM calls made
                 latency_ms  INTEGER,
                 feedback    INTEGER,                     -- 1 = 👍, -1 = 👎, NULL = none
-                feedback_at TEXT
+                feedback_at TEXT,
+                prompt_tokens     INTEGER,               -- summed over all LLM calls
+                completion_tokens INTEGER,
+                answer      TEXT                         -- the reply (used as short-term memory)
             );
             CREATE INDEX IF NOT EXISTS idx_agent_queries_user_time
                 ON agent_queries (user_id, created_at);
@@ -131,6 +134,25 @@ def init_db() -> None:
             );
             """
         )
+        _add_missing_columns(conn)
+
+
+# Columns added after a table was first released. Existing databases get them on startup.
+_LATER_COLUMNS = {
+    "agent_queries": {
+        "prompt_tokens": "INTEGER",
+        "completion_tokens": "INTEGER",
+        "answer": "TEXT",
+    },
+}
+
+
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    for table, columns in _LATER_COLUMNS.items():
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, decl in columns.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 
 # --- members ----------------------------------------------------------------
@@ -298,12 +320,16 @@ def finish_agent_query(
     tools_used: list[str],
     rounds: int,
     latency_ms: int,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    answer: str | None = None,
 ) -> None:
     with _connect() as conn:
         conn.execute(
             "UPDATE agent_queries SET outcome = ?, has_link = ?, tools_used = ?, rounds = ?, "
-            "latency_ms = ? WHERE id = ?",
-            (outcome, int(has_link), ",".join(tools_used), rounds, latency_ms, query_id),
+            "latency_ms = ?, prompt_tokens = ?, completion_tokens = ?, answer = ? WHERE id = ?",
+            (outcome, int(has_link), ",".join(tools_used), rounds, latency_ms,
+             prompt_tokens, completion_tokens, answer, query_id),
         )
 
 
@@ -334,6 +360,10 @@ def get_agent_stats() -> dict[str, float | int | str | None]:
                 COALESCE(SUM(feedback = 1), 0)                  AS thumbs_up,
                 COALESCE(SUM(feedback = -1), 0)                 AS thumbs_down,
                 AVG(latency_ms)                                 AS avg_latency_ms,
+                AVG(prompt_tokens)                              AS avg_prompt_tokens,
+                AVG(completion_tokens)                          AS avg_completion_tokens,
+                COALESCE(SUM(prompt_tokens), 0)                 AS total_prompt_tokens,
+                COALESCE(SUM(completion_tokens), 0)             AS total_completion_tokens,
                 COUNT(DISTINCT user_id)                         AS unique_users,
                 MIN(created_at)                                 AS since
             FROM agent_queries

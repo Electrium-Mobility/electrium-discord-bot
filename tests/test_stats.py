@@ -121,3 +121,50 @@ def test_decide_role_proposal_is_one_shot(tmp_db):
     assert tmp_db.decide_role_proposal(pid, "accepted", now) is True
     assert tmp_db.decide_role_proposal(pid, "declined", now) is False
     assert tmp_db.get_role_proposal(pid)["status"] == "accepted"
+
+
+def test_old_database_gets_new_columns_without_losing_rows(tmp_path, monkeypatch):
+    import sqlite3
+
+    import db
+
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)  # agent_queries exactly as phase 1 created it
+    conn.execute(
+        "CREATE TABLE agent_queries (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, "
+        "user_id INTEGER NOT NULL, channel_id INTEGER, question TEXT NOT NULL, "
+        "outcome TEXT NOT NULL DEFAULT 'pending', has_link INTEGER NOT NULL DEFAULT 0, "
+        "tools_used TEXT NOT NULL DEFAULT '', rounds INTEGER NOT NULL DEFAULT 0, latency_ms INTEGER, "
+        "feedback INTEGER, feedback_at TEXT)"
+    )
+    conn.execute("INSERT INTO agent_queries (created_at, user_id, question, outcome) VALUES ('t', 1, 'old q', 'answered')")
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(db, "DB_PATH", path)
+    db.init_db()
+    db.init_db()  # running twice is fine
+    row = db.get_agent_query(1)
+    assert row is not None
+    assert row["question"] == "old q" and row["prompt_tokens"] is None and row["answer"] is None
+
+
+def test_tokens_and_cost_in_stats(tmp_db, monkeypatch):
+    import config
+
+    now, m, d = limit_windows(NOW)
+    for tokens in ((3000, 200), (1000, 600)):
+        qid = tmp_db.start_agent_query(1, None, "q", now, m, d, 100, 100, 100)
+        tmp_db.finish_agent_query(qid, "answered", True, [], 2, 1000, *tokens)
+    s = tmp_db.get_agent_stats()
+    assert (s["avg_prompt_tokens"], s["avg_completion_tokens"]) == (2000, 400)
+
+    fields = {f.name: f.value for f in build_stats_embed(s).fields}
+    assert fields["Avg tokens / question"] == "2,000 in + 400 out"
+    assert fields["Est. LLM cost"] == "set LLM_PRICE_* to show"
+
+    monkeypatch.setattr(config, "LLM_PRICE_INPUT_PER_M", 0.5)
+    monkeypatch.setattr(config, "LLM_PRICE_OUTPUT_PER_M", 2.0)
+    fields = {f.name: f.value for f in build_stats_embed(s).fields}
+    # 4000 in * 0.5/M + 800 out * 2/M = 0.002 + 0.0016 = $0.0036 total, $0.0018 each
+    assert fields["Est. LLM cost"] == "$0.00 total, $0.0018 / question"

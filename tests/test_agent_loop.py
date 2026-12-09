@@ -230,3 +230,13 @@ def test_member_tool_success_counts_as_handled():
         ScriptedLLM([tool_call("get_member_profile", {}), final("Sorry.")]), tools, "?"
     ))
     assert failed.outcome == "no_answer" and failed.handled_by == []
+
+
+def test_token_usage_is_summed_and_never_sent_back():
+    tools, _ = fake_search_tool(SAFETY_RESULT)
+    call: dict = {**tool_call("search_docs", {"query": "x"}), "usage": {"prompt_tokens": 1000, "completion_tokens": 20}}
+    answer: dict = {**final(f"See {DOC_URL}"), "usage": {"prompt_tokens": 1500, "completion_tokens": 80}}
+    llm = ScriptedLLM([call, answer])
+    result = asyncio.run(run_agent(llm, tools, "?"))
+    assert (result.prompt_tokens, result.completion_tokens) == (2500, 100)
+    assert all("usage" not in m for m in llm.calls[1])  # not echoed to the API

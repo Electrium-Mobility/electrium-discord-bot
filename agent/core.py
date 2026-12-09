@@ -198,6 +198,8 @@ class AgentResult:
     outcome: str  # answered | handled | no_answer | max_rounds | timeout | error
     tools_used: list[str] = field(default_factory=list)
     handled_by: list[str] = field(default_factory=list)  # member tools that succeeded
+    prompt_tokens: int = 0       # summed over every LLM call in this run
+    completion_tokens: int = 0
     links: set[str] = field(default_factory=set)  # verified doc links in the answer
     rounds: int = 0
     latency_ms: int = 0
@@ -252,6 +254,9 @@ async def _loop(
             reply = await llm.complete(messages, specs, tool_choice="none")
         else:
             reply = await llm.complete(messages, specs)
+        usage = reply.pop("usage", None) or {}
+        state.prompt_tokens += int(usage.get("prompt_tokens") or 0)
+        state.completion_tokens += int(usage.get("completion_tokens") or 0)
         calls = reply.get("tool_calls") or []
 
         if calls and last_round:

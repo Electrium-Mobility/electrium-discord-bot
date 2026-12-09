@@ -37,9 +37,12 @@ class ChatClient:
                 payload["tool_choice"] = tool_choice
         data = await self._post(payload)
         try:
-            return data["choices"][0]["message"]
+            message = dict(data["choices"][0]["message"])
         except (KeyError, IndexError, TypeError) as e:
             raise LLMError("Unexpected response shape from the LLM API") from e
+        if isinstance(data.get("usage"), dict):
+            message["usage"] = data["usage"]  # popped by the agent loop, never sent back
+        return message
 
     async def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._api_key}"}

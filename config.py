@@ -48,6 +48,19 @@ LLM_API_KEY: str | None = os.getenv("DEEPSEEK_API_KEY")
 LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
 LLM_MODEL: str = os.getenv("LLM_MODEL", "deepseek-flash")
 
+
+def _float_env(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+# Price in USD per 1M tokens, only used to estimate cost in /agent-stats.
+# Copy from your provider's pricing page; 0 = don't show a cost estimate.
+LLM_PRICE_INPUT_PER_M: float = _float_env("LLM_PRICE_INPUT_PER_M", 0)
+LLM_PRICE_OUTPUT_PER_M: float = _float_env("LLM_PRICE_OUTPUT_PER_M", 0)
+
 # Outline wiki, e.g. https://docs.electriummobility.com
 OUTLINE_API_URL: str | None = os.getenv("OUTLINE_API_URL")
 OUTLINE_API_TOKEN: str | None = os.getenv("OUTLINE_API_TOKEN")
