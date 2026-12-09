@@ -58,17 +58,63 @@ def test_search_limit_is_clamped():
     assert asyncio.run(main())[0][2]["limit"] == 10
 
 
-def test_read_doc_truncates_long_text():
+def test_read_doc_pages_through_long_text():
+    text = "a" * 6000 + "b" * 3000
+
     async def info(_):
-        return web.json_response({"data": {"id": "doc-1", "title": "Big", "url": "/doc/big-1", "text": "a" * 9000}})
+        return web.json_response({"data": {"id": "doc-1", "title": "Big", "url": "/doc/big-1", "text": text}})
 
     async def main():
         async with fake_server({"/api/documents.info": info}) as srv:
-            return await OutlineClient(srv.url, "t").read("doc-1", max_chars=6000)
+            client = OutlineClient(srv.url, "t")
+            return await client.read("doc-1"), await client.read("doc-1", start=6000)
 
-    doc = asyncio.run(main())
-    assert len(doc["text"]) == 6000 and doc["truncated"] is True
-    assert doc["url"].endswith("/doc/big-1")
+    first, second = asyncio.run(main())
+    assert first["text"] == "a" * 6000 and first["next_start"] == 6000 and first["total_chars"] == 9000
+    assert second["text"] == "b" * 3000 and second["next_start"] is None
+    assert first["url"].endswith("/doc/big-1")
+
+
+ALLOWED = "11111111-1111-1111-1111-111111111111"
+PRIVATE = "22222222-2222-2222-2222-222222222222"
+
+
+def test_allowlist_hides_docs_from_other_collections():
+    async def search(_):
+        return web.json_response({"data": [
+            {"context": "co-op stuff", "document": {"id": "p1", "title": "Co-ops", "url": "/doc/co-ops", "collectionId": PRIVATE}},
+            {"context": "welcome", "document": {"id": "w1", "title": "Welcome", "url": "/doc/welcome", "collectionId": ALLOWED}},
+            {"context": "no collection", "document": {"id": "x1", "title": "?", "url": "/doc/x"}},
+        ]})
+
+    async def info(request):
+        doc_id = (await request.json())["id"]
+        coll = PRIVATE if doc_id == "p1" else ALLOWED
+        return web.json_response({"data": {"id": doc_id, "title": "T", "url": f"/doc/{doc_id}", "text": "secret", "collectionId": coll}})
+
+    async def main():
+        async with fake_server({"/api/documents.search": search, "/api/documents.info": info}) as srv:
+            client = OutlineClient(srv.url, "t", allowed_collections={ALLOWED})
+            return await client.search("x", limit=5), await client.read("p1"), await client.read("w1"), srv.requests
+
+    results, private, public, requests = asyncio.run(main())
+    assert [r["id"] for r in results] == ["w1"]          # private and unknown-collection docs dropped
+    assert requests[0][2]["limit"] == 25                  # fetched extra to make up for filtering
+    assert "error" in private and "secret" not in str(private)
+    assert public["text"] == "secret"
+
+
+def test_no_allowlist_means_no_filtering():
+    async def search(_):
+        return web.json_response({"data": [
+            {"context": "", "document": {"id": "p1", "title": "Co-ops", "url": "/doc/co-ops", "collectionId": PRIVATE}},
+        ]})
+
+    async def main():
+        async with fake_server({"/api/documents.search": search}) as srv:
+            return await OutlineClient(srv.url, "t").search("x")
+
+    assert [r["id"] for r in asyncio.run(main())] == ["p1"]
 
 
 def test_errors_do_not_leak_the_token():

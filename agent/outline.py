@@ -8,6 +8,8 @@ from typing import Any
 
 import aiohttp
 
+from agent.http import post_json
+
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -22,8 +24,23 @@ def clean_snippet(text: str, max_chars: int = 300) -> str:
     return text if len(text) <= max_chars else text[: max_chars - 1] + "…"
 
 
+NOT_ALLOWED = {"error": "That document isn't available to the assistant."}
+
+
 class OutlineClient:
-    def __init__(self, base_url: str, token: str, timeout: float = 15) -> None:
+    """Search and read Outline docs.
+
+    allowed_collections: if set, only documents in these collections are ever
+    returned, so the assistant can't leak docs a newcomer shouldn't see.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        timeout: float = 15,
+        allowed_collections: set[str] | None = None,
+    ) -> None:
         # Accept both "https://docs.x.com" and "https://docs.x.com/api".
         base = base_url.rstrip("/")
         if base.endswith("/api"):
@@ -31,6 +48,10 @@ class OutlineClient:
         self.base_url = base
         self._token = token
         self._timeout = aiohttp.ClientTimeout(total=timeout)
+        self.allowed = set(allowed_collections or ())
+
+    def _allowed(self, doc: dict[str, Any]) -> bool:
+        return not self.allowed or doc.get("collectionId") in self.allowed
 
     def full_url(self, path: str) -> str:
         """Outline returns document urls like '/doc/co-ops-cg69S8p64Y'."""
@@ -40,12 +61,16 @@ class OutlineClient:
 
     async def search(self, query: str, limit: int = 5) -> list[dict[str, str]]:
         limit = max(1, min(int(limit), 10))
-        data = await self._post("documents.search", {"query": query, "limit": limit})
+        # Ask for more when filtering, so filtered-out docs don't leave us empty.
+        fetch = 25 if self.allowed else limit
+        data = await self._post("documents.search", {"query": query, "limit": fetch})
         results = []
-        for item in data.get("data", [])[:limit]:
+        for item in data.get("data") or []:
             doc = item.get("document") or {}
-            if not doc.get("id"):
+            if not doc.get("id") or not self._allowed(doc):
                 continue
+            if len(results) >= limit:
+                break
             results.append({
                 "id": doc["id"],
                 "title": doc.get("title", ""),
@@ -54,25 +79,35 @@ class OutlineClient:
             })
         return results
 
-    async def read(self, doc_id: str, max_chars: int = 6000) -> dict[str, Any]:
+    async def read(self, doc_id: str, start: int = 0, max_chars: int = 6000) -> dict[str, Any]:
+        """Read part of a document. Long docs come in pages: pass next_start to continue."""
         data = (await self._post("documents.info", {"id": doc_id})).get("data") or {}
+        if not data:
+            return {"error": "Document not found."}
+        if not self._allowed(data):
+            return dict(NOT_ALLOWED)
         text = data.get("text", "")
-        truncated = len(text) > max_chars
+        start = max(0, int(start))
+        end = start + max_chars
         return {
             "id": data.get("id", doc_id),
             "title": data.get("title", ""),
             "url": self.full_url(data.get("url", "")),
-            "text": text[:max_chars],
-            "truncated": truncated,
+            "text": text[start:end],
+            "total_chars": len(text),
+            "next_start": end if end < len(text) else None,
         }
 
     async def _post(self, method: str, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._token}"}
-        url = f"{self.base_url}/api/{method}"
-        async with aiohttp.ClientSession(timeout=self._timeout) as session:
-            async with session.post(url, json=payload, headers=headers) as resp:
-                if resp.status == 404:
-                    return {"data": None}
-                if resp.status != 200:
-                    raise OutlineError(f"Outline API {method} returned HTTP {resp.status}")
-                return await resp.json()
+        try:
+            status, body = await post_json(
+                f"{self.base_url}/api/{method}", payload, headers, self._timeout, retries=1
+            )
+        except aiohttp.ClientError as e:
+            raise OutlineError(f"Could not reach Outline ({type(e).__name__})") from None
+        if status == 404:
+            return {"data": None}
+        if status != 200 or body is None:
+            raise OutlineError(f"Outline API {method} returned HTTP {status}")
+        return body

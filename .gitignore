@@ -21,3 +21,7 @@ venv/
 
 # Test cache
 .pytest_cache/
+
+# Agent eval: your own question set and run results
+eval/questions.json
+eval/results/

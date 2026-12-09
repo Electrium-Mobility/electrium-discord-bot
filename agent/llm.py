@@ -6,6 +6,8 @@ from typing import Any
 
 import aiohttp
 
+from agent.http import post_json
+
 
 class LLMError(Exception):
     """The LLM API failed. The message never includes the API key."""
@@ -35,14 +37,19 @@ class ChatClient:
                 payload["tool_choice"] = tool_choice
         data = await self._post(payload)
         try:
-            return data["choices"][0]["message"]
+            message = dict(data["choices"][0]["message"])
         except (KeyError, IndexError, TypeError) as e:
             raise LLMError("Unexpected response shape from the LLM API") from e
+        if isinstance(data.get("usage"), dict):
+            message["usage"] = data["usage"]  # popped by the agent loop, never sent back
+        return message
 
     async def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Authorization": f"Bearer {self._api_key}"}
-        async with aiohttp.ClientSession(timeout=self._timeout) as session:
-            async with session.post(self.url, json=payload, headers=headers) as resp:
-                if resp.status != 200:
-                    raise LLMError(f"LLM API returned HTTP {resp.status}")
-                return await resp.json()
+        try:
+            status, body = await post_json(self.url, payload, headers, self._timeout)
+        except aiohttp.ClientError as e:
+            raise LLMError(f"Could not reach the LLM API ({type(e).__name__})") from None
+        if status != 200 or body is None:
+            raise LLMError(f"LLM API returned HTTP {status}")
+        return body
