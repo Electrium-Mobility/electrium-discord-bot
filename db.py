@@ -375,13 +375,15 @@ def get_agent_stats() -> dict[str, float | int | str | None]:
 
 # --- onboarding agent: phase 2 ----------------------------------------------
 
-def record_newcomer(user_id: int, joined_at: str) -> None:
+def record_newcomer(user_id: int, joined_at: str) -> bool:
+    """Record a first-time joiner. False if they were already recorded (a rejoin)."""
     with _connect() as conn:
-        conn.execute(
+        cur = conn.execute(
             "INSERT INTO agent_newcomers (user_id, joined_at) VALUES (?, ?) "
             "ON CONFLICT(user_id) DO NOTHING",
             (user_id, joined_at),
         )
+        return cur.rowcount == 1
 
 
 def mark_newcomer_welcomed(user_id: int) -> None:
@@ -478,8 +480,8 @@ def get_onboarding_stats(checklist_items: list[str]) -> dict[str, float | int | 
             tuple(checklist_items),
         ).fetchone()[0]
         proposals = conn.execute(
-            "SELECT COUNT(*) AS total, COALESCE(SUM(status = 'accepted'), 0) AS accepted "
-            "FROM role_proposals"
+            "SELECT COUNT(*) AS total, COALESCE(SUM(status = 'accepted'), 0) AS accepted, "
+            "COALESCE(SUM(status = 'pending'), 0) AS pending FROM role_proposals"
         ).fetchone()
         escalations = conn.execute("SELECT COUNT(*) FROM agent_escalations").fetchone()[0]
     return {
@@ -489,6 +491,7 @@ def get_onboarding_stats(checklist_items: list[str]) -> dict[str, float | int | 
         "checklist_size": len(checklist_items),
         "roles_proposed": proposals["total"],
         "roles_accepted": proposals["accepted"],
+        "roles_pending": proposals["pending"],
         "escalations": escalations,
     }
 
@@ -514,3 +517,30 @@ def count_finished_queries(user_id: int) -> int:
             "SELECT COUNT(*) FROM agent_queries WHERE user_id = ? AND outcome != 'pending'",
             (user_id,),
         ).fetchone()[0]
+
+
+def get_recent_turns(user_id: int, since: str, limit: int = 5) -> list[tuple[str, str]]:
+    """The user's last few (question, answer) pairs since `since`, oldest first.
+
+    Used as short-term memory, so it survives restarts. Failed runs are skipped.
+    """
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT question, answer FROM agent_queries "
+            "WHERE user_id = ? AND created_at >= ? AND answer IS NOT NULL "
+            "AND outcome IN ('answered', 'handled', 'no_answer') AND question != '[deleted]' "
+            "ORDER BY id DESC LIMIT ?",
+            (user_id, since, limit),
+        ).fetchall()
+    return [(r["question"], r["answer"]) for r in reversed(rows)]
+
+
+def expire_role_proposals(before: str) -> int:
+    """Mark offers that were never clicked as expired."""
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE role_proposals SET status = 'expired', decided_at = ? "
+            "WHERE status = 'pending' AND created_at < ?",
+            (before, before),
+        )
+        return cur.rowcount

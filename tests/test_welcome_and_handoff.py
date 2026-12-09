@@ -122,3 +122,10 @@ def test_ask_flow_sends_a_confirm_button_for_a_role_offer(cog, tmp_db, monkeypat
     assert [c.custom_id for c in offer_kw["view"].children] == ["rolecf:1:yes", "rolecf:1:no"]
     assert guild.role("Bike-F25") not in member.roles  # still needs the click
     assert tmp_db.get_agent_query(1)["outcome"] == "handled"
+
+
+def test_rejoining_member_is_not_welcomed_twice(cog, tmp_db):
+    member = FakeNewMember(8)
+    join(cog, member)
+    join(cog, member)
+    assert member.dms == [WELCOME_TEXT]

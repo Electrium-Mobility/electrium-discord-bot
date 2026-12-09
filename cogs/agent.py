@@ -18,7 +18,13 @@ from discord.ext import commands, tasks
 import config
 import db
 from agent.core import AgentResult, build_doc_tools, run_agent
-from agent.limits import LIMIT_MESSAGES, ConversationMemory, limit_windows
+from agent.limits import (
+    LIMIT_MESSAGES,
+    MEMORY_TURNS,
+    MEMORY_WINDOW,
+    history_messages,
+    limit_windows,
+)
 from agent.llm import ChatClient
 from agent.members import CHECKLIST, MemberContext, build_member_tools, check_assignable
 from agent.outline import OutlineClient
@@ -190,7 +196,6 @@ class Agent(commands.Cog):
             config.OUTLINE_API_URL, config.OUTLINE_API_TOKEN,
             allowed_collections=config.OUTLINE_COLLECTION_IDS,
         ))
-        self.memory = ConversationMemory()
 
     async def cog_load(self) -> None:
         self.purge_old_text.start()
@@ -260,9 +265,10 @@ class Agent(commands.Cog):
             escalate=escalate if config.AGENT_ESCALATION_CHANNEL_ID else None,
         )
         tools = {**self.tools, **build_member_tools(ctx)}
+        since = (datetime.now(timezone.utc) - MEMORY_WINDOW).isoformat()
+        history = history_messages(db.get_recent_turns(user_id, since, MEMORY_TURNS))
         result: AgentResult = await run_agent(
-            self.llm, tools, question, self.memory.get(user_id),
-            timeout=config.AGENT_TIMEOUT_SECONDS,
+            self.llm, tools, question, history, timeout=config.AGENT_TIMEOUT_SECONDS,
         )
         db.finish_agent_query(
             query_id, result.outcome, bool(result.links), result.tools_used,
@@ -274,7 +280,6 @@ class Agent(commands.Cog):
             "Agent query %s: %s, tools=%s, %d ms", query_id, result.outcome,
             ",".join(result.tools_used) or "-", result.latency_ms,
         )
-        self.memory.add_turn(user_id, question, result.answer)
         reply = result.answer
         if db.count_finished_queries(user_id) == 1:  # their first question
             reply += "\n\n" + PRIVACY_NOTE.format(days=config.AGENT_RETENTION_DAYS)
@@ -335,9 +340,9 @@ class Agent(commands.Cog):
         """Record the newcomer and DM them an intro to the assistant."""
         if member.bot:
             return
-        db.record_newcomer(member.id, datetime.now(timezone.utc).isoformat())
-        if not config.AGENT_WELCOME_DM:
-            return
+        first_time = db.record_newcomer(member.id, datetime.now(timezone.utc).isoformat())
+        if not first_time or not config.AGENT_WELCOME_DM:
+            return  # no repeat intro for people who leave and rejoin
         await asyncio.sleep(WELCOME_DELAY_SECONDS)  # after the onboarding cog's welcome
         try:
             await member.send(WELCOME_TEXT)
@@ -351,6 +356,7 @@ class Agent(commands.Cog):
     @app_commands.checks.has_permissions(administrator=True)
     @app_commands.guild_only()
     async def agent_stats(self, interaction: discord.Interaction) -> None:
+        db.expire_role_proposals((datetime.now(timezone.utc) - PROPOSAL_TTL).isoformat())
         embed = build_stats_embed(db.get_agent_stats(), db.get_onboarding_stats(list(CHECKLIST)))
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
@@ -433,7 +439,8 @@ def build_stats_embed(s: dict, o: dict | None = None) -> discord.Embed:
             name="Avg checklist done (new members)",
             value=f"{avg_done:.1f} / {o['checklist_size']}" if avg_done is not None else "—",
         )
-        embed.add_field(name="Role offers accepted", value=_pct(int(o["roles_accepted"] or 0), int(o["roles_proposed"] or 0)))
+        decided = int(o["roles_proposed"] or 0) - int(o.get("roles_pending") or 0)
+        embed.add_field(name="Role offers accepted", value=_pct(int(o["roles_accepted"] or 0), decided))
         embed.add_field(name="Handed to a lead", value=str(o["escalations"] or 0))
     if s["since"]:
         embed.set_footer(text=f"Since {s['since'][:10]} (UTC). Rate-limited requests are not counted.")

@@ -111,7 +111,7 @@ def test_onboarding_stats_are_exact(tmp_db):
     assert fields["Resolved (either)"] == "100% (3/3)"
     assert fields["New members who used it"] == "50% (2/4)"
     assert fields["Avg checklist done (new members)"] == "0.8 / 3"
-    assert fields["Role offers accepted"] == "50% (1/2)"
+    assert fields["Role offers accepted"] == "100% (1/1)"  # the other offer is still open
     assert fields["Handed to a lead"] == "1"
 
 
@@ -168,3 +168,22 @@ def test_tokens_and_cost_in_stats(tmp_db, monkeypatch):
     fields = {f.name: f.value for f in build_stats_embed(s).fields}
     # 4000 in * 0.5/M + 800 out * 2/M = 0.002 + 0.0016 = $0.0036 total, $0.0018 each
     assert fields["Est. LLM cost"] == "$0.00 total, $0.0018 / question"
+
+
+def test_unclicked_offers_expire_and_are_left_out_of_the_rate(tmp_db):
+    from datetime import timedelta
+
+    from agent.members import CHECKLIST
+
+    old = (NOW - timedelta(hours=30)).isoformat()
+    fresh = NOW.isoformat()
+    accepted = tmp_db.create_role_proposal(1, 1, 101, "Bike-F25", fresh)
+    tmp_db.decide_role_proposal(accepted, "accepted", fresh)
+    tmp_db.create_role_proposal(2, 1, 101, "Bike-F25", old)    # never clicked, old
+    tmp_db.create_role_proposal(3, 1, 101, "Bike-F25", fresh)  # never clicked, still open
+
+    assert tmp_db.expire_role_proposals((NOW - timedelta(hours=24)).isoformat()) == 1
+    o = tmp_db.get_onboarding_stats(list(CHECKLIST))
+    assert (o["roles_proposed"], o["roles_accepted"], o["roles_pending"]) == (3, 1, 1)
+    fields = {f.name: f.value for f in build_stats_embed(tmp_db.get_agent_stats(), o).fields}
+    assert fields["Role offers accepted"] == "50% (1/2)"  # the open one isn't counted yet

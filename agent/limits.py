@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import time
-from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import Callable
 from zoneinfo import ZoneInfo
 
 # "Per day" means a Toronto calendar day, so limits reset at local midnight.
@@ -29,32 +26,15 @@ def limit_windows(now: datetime) -> tuple[str, str, str]:
     )
 
 
-class ConversationMemory:
-    """Last few messages per user, forgotten after a quiet period.
+# Short-term memory: the last few turns from the database, if recent.
+MEMORY_TURNS = 5          # 5 questions + 5 answers = 10 messages
+MEMORY_WINDOW = timedelta(minutes=30)
 
-    Only the user's questions and the final answers are kept (not tool output),
-    so old document text can't pile up in later prompts.
-    """
 
-    def __init__(self, max_messages: int = 10, ttl_seconds: float = 30 * 60,
-                 clock: Callable[[], float] = time.monotonic) -> None:
-        self.max_messages = max_messages
-        self.ttl = ttl_seconds
-        self._clock = clock
-        self._data: dict[int, tuple[float, deque[dict[str, str]]]] = {}
-
-    def get(self, user_id: int) -> list[dict[str, str]]:
-        entry = self._data.get(user_id)
-        if entry is None:
-            return []
-        last_seen, messages = entry
-        if self._clock() - last_seen > self.ttl:
-            del self._data[user_id]
-            return []
-        return list(messages)
-
-    def add_turn(self, user_id: int, question: str, answer: str) -> None:
-        messages = deque(self.get(user_id), maxlen=self.max_messages)
+def history_messages(turns: list[tuple[str, str]]) -> list[dict[str, str]]:
+    """Turn (question, answer) pairs into chat messages for the LLM."""
+    messages: list[dict[str, str]] = []
+    for question, answer in turns:
         messages.append({"role": "user", "content": question})
         messages.append({"role": "assistant", "content": answer})
-        self._data[user_id] = (self._clock(), messages)
+    return messages

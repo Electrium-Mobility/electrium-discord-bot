@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
 import discord
@@ -150,6 +150,7 @@ def build_member_tools(ctx: MemberContext) -> dict[str, Tool]:
             return {"error": problem}
         if role in member.roles:
             return {"status": "already_has_role", "role": role.name}
+        db.expire_role_proposals((datetime.now(timezone.utc) - timedelta(hours=24)).isoformat())
         if db.count_pending_proposals(ctx.user_id) >= MAX_PENDING_PROPOSALS:
             return {"error": "There are already unconfirmed role offers. Ask them to confirm or cancel those first."}
         proposal_id = db.create_role_proposal(ctx.user_id, member.guild.id, role.id, role.name, _now())
