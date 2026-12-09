@@ -491,3 +491,26 @@ def get_onboarding_stats(checklist_items: list[str]) -> dict[str, float | int | 
         "roles_accepted": proposals["accepted"],
         "escalations": escalations,
     }
+
+
+def purge_old_agent_text(before: str) -> int:
+    """Clear question/answer/reason text older than `before`. Stats columns are kept."""
+    with _connect() as conn:
+        cur = conn.execute(
+            "UPDATE agent_queries SET question = '[deleted]', answer = NULL "
+            "WHERE created_at < ? AND question != '[deleted]'",
+            (before,),
+        )
+        conn.execute(
+            "UPDATE agent_escalations SET reason = '[deleted]' WHERE created_at < ? AND reason != '[deleted]'",
+            (before,),
+        )
+        return cur.rowcount
+
+
+def count_finished_queries(user_id: int) -> int:
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM agent_queries WHERE user_id = ? AND outcome != 'pending'",
+            (user_id,),
+        ).fetchone()[0]

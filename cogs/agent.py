@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 import config
 import db
@@ -22,6 +22,7 @@ from agent.limits import LIMIT_MESSAGES, ConversationMemory, limit_windows
 from agent.llm import ChatClient
 from agent.members import CHECKLIST, MemberContext, build_member_tools, check_assignable
 from agent.outline import OutlineClient
+from agent.privacy import PRIVACY_NOTE, redact
 
 logger = logging.getLogger("electrium-bot.agent")
 
@@ -191,6 +192,20 @@ class Agent(commands.Cog):
         ))
         self.memory = ConversationMemory()
 
+    async def cog_load(self) -> None:
+        self.purge_old_text.start()
+
+    async def cog_unload(self) -> None:
+        self.purge_old_text.cancel()
+
+    @tasks.loop(hours=24)
+    async def purge_old_text(self) -> None:
+        """Forget question/answer text after AGENT_RETENTION_DAYS. Stats stay."""
+        cutoff = datetime.now(timezone.utc) - timedelta(days=config.AGENT_RETENTION_DAYS)
+        cleared = db.purge_old_agent_text(cutoff.isoformat())
+        if cleared:
+            logger.info("Cleared text of %d agent questions older than %d days", cleared, config.AGENT_RETENTION_DAYS)
+
     def start(self, user_id: int, channel_id: int | None, question: str) -> int | str:
         """Check rate limits and log the question. Returns a query id, or a limit message."""
         now, minute_ago, day_start = limit_windows(datetime.now(timezone.utc))
@@ -260,7 +275,10 @@ class Agent(commands.Cog):
             ",".join(result.tools_used) or "-", result.latency_ms,
         )
         self.memory.add_turn(user_id, question, result.answer)
-        return _trim(result.answer, MAX_REPLY_CHARS), ctx.proposals
+        reply = result.answer
+        if db.count_finished_queries(user_id) == 1:  # their first question
+            reply += "\n\n" + PRIVACY_NOTE.format(days=config.AGENT_RETENTION_DAYS)
+        return _trim(reply, MAX_REPLY_CHARS), ctx.proposals
 
     @app_commands.command(name="ask", description="Ask the onboarding assistant about the team docs.")
     @app_commands.describe(question="Your question, e.g. Where is the safety training doc?")
@@ -271,7 +289,7 @@ class Agent(commands.Cog):
                 "I don't answer in this channel. Try the help channel, or DM me.", ephemeral=True
             )
             return
-        question = _trim(question.strip(), MAX_QUESTION_CHARS)
+        question = redact(_trim(question.strip(), MAX_QUESTION_CHARS))
         started = self.start(interaction.user.id, None if in_dm else interaction.channel_id, question)
         if isinstance(started, str):  # rate limited: tell only them
             await interaction.response.send_message(started, ephemeral=True)
@@ -296,7 +314,7 @@ class Agent(commands.Cog):
         """Plain DMs to the bot are treated as questions."""
         if message.author.bot or message.guild is not None or not message.content.strip():
             return
-        question = _trim(message.content.strip(), MAX_QUESTION_CHARS)
+        question = redact(_trim(message.content.strip(), MAX_QUESTION_CHARS))
         started = self.start(message.author.id, None, question)
         if isinstance(started, str):
             await message.channel.send(started)
@@ -358,7 +376,9 @@ WELCOME_TEXT = (
     "• *What's left on my onboarding checklist?*\n"
     "• *I want to join the Bike team.* (I'll offer the role; you confirm it.)\n"
     "• *Can I talk to a lead?*\n\n"
-    "Your checklist: " + " · ".join(CHECKLIST.values()) + "."
+    "Your checklist: " + " · ".join(CHECKLIST.values()) + ".\n\n"
+    "Questions are sent to an AI service and kept for a while to improve the assistant, "
+    "so please don't share personal info like your student number or phone."
 )
 
 

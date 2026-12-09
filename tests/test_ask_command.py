@@ -83,3 +83,15 @@ def test_rate_limited_reply_is_private(cog, tmp_db):
     events = run_ask(cog, channel_id=111)  # limit is 1/minute in this test
     assert events == [("send_message", events[0][1], {"ephemeral": True})]
     assert "wait a minute" in events[0][1]
+
+
+def test_question_is_redacted_and_first_answer_has_privacy_note(cog, tmp_db):
+    rec = Recorder()
+    interaction = types.SimpleNamespace(
+        guild=object(), channel_id=111, user=types.SimpleNamespace(id=5), response=rec, followup=rec,
+    )
+    asyncio.run(Agent.ask.callback(cog, interaction, "my email is a@b.com, where do I start?"))  # type: ignore[arg-type]
+    row = tmp_db.get_agent_query(1)
+    assert row["question"] == "my email is [email], where do I start?"
+    assert "AI service" in rec.events[-1][1]
+    assert row["answer"] is not None and "AI service" not in row["answer"]  # note isn't stored

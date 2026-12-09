@@ -80,6 +80,8 @@ AGENT_USER_PER_MINUTE: int = _int_env("AGENT_USER_PER_MINUTE", 5)
 AGENT_USER_PER_DAY: int = _int_env("AGENT_USER_PER_DAY", 50)
 AGENT_GLOBAL_PER_DAY: int = _int_env("AGENT_GLOBAL_PER_DAY", 300)
 AGENT_TIMEOUT_SECONDS: int = _int_env("AGENT_TIMEOUT_SECONDS", 45)
+# Question/answer text is cleared after this many days; the counts for stats stay.
+AGENT_RETENTION_DAYS: int = _int_env("AGENT_RETENTION_DAYS", 90)
 
 # --- Onboarding agent, phase 2: actions for new members --------------------
 
