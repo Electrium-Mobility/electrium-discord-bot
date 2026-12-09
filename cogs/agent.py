@@ -133,7 +133,12 @@ class RoleConfirmButton(
         guild = interaction.client.get_guild(row["guild_id"])
         member = None
         if guild is not None:
-            member = guild.get_member(row["user_id"]) or await guild.fetch_member(row["user_id"])
+            member = guild.get_member(row["user_id"])
+            if member is None:
+                try:
+                    member = await guild.fetch_member(row["user_id"])
+                except discord.HTTPException:  # left the server since the offer
+                    member = None
         role, problem = check_assignable(guild, row["role_name"]) if guild else (None, "Server not found.")
         if member is None or role is None or role.id != row["role_id"]:
             db.decide_role_proposal(self.proposal_id, "failed", now.isoformat())

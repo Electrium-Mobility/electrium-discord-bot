@@ -4,6 +4,7 @@ import asyncio
 import types
 from datetime import datetime, timedelta, timezone
 
+import discord
 import pytest
 
 import config
@@ -114,3 +115,16 @@ def test_button_survives_restart():
     match = RoleConfirmButton.__discord_ui_compiled_template__.fullmatch("rolecf:7:yes")
     rebuilt = asyncio.run(RoleConfirmButton.from_custom_id(None, None, match))  # type: ignore[arg-type]
     assert (rebuilt.proposal_id, rebuilt.action) == (7, "yes")
+
+
+def test_member_who_left_the_server(setup, tmp_db):
+    guild, member, pid = setup
+    del guild.members[42]
+
+    async def gone(user_id):
+        raise discord.NotFound(types.SimpleNamespace(status=404, reason="Not Found"), "gone")  # type: ignore[arg-type]
+
+    guild.fetch_member = gone
+    response = click(guild, pid, user_id=42)
+    assert tmp_db.get_role_proposal(pid)["status"] == "failed"
+    assert "Couldn't add the role" in response.edited[0]["content"]
