@@ -210,3 +210,23 @@ def test_end_to_end_with_fake_outline_server():
     result, link = asyncio.run(main())
     assert result.outcome == "answered"
     assert result.links == {link}
+
+
+def test_member_tool_success_counts_as_handled():
+    async def checklist(args):
+        return {"done": 1, "total": 3}
+
+    async def broken(args):
+        return {"error": "not in server"}
+
+    tools = {
+        "get_checklist": Tool("get_checklist", "", {"type": "object"}, checklist, kind="member"),
+        "get_member_profile": Tool("get_member_profile", "", {"type": "object"}, broken, kind="member"),
+    }
+    ok = asyncio.run(run_agent(ScriptedLLM([tool_call("get_checklist", {}), final("1 of 3 done.")]), tools, "?"))
+    assert ok.outcome == "handled" and ok.handled_by == ["get_checklist"]
+
+    failed = asyncio.run(run_agent(
+        ScriptedLLM([tool_call("get_member_profile", {}), final("Sorry.")]), tools, "?"
+    ))
+    assert failed.outcome == "no_answer" and failed.handled_by == []
